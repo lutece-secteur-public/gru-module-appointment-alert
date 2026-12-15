@@ -30,7 +30,7 @@ CREATE TABLE workflow_appointment_reminder
 (
 	id_task int NOT NULL,
 	id_form int NOT NULL,
-	rank int NOT NULL,
+	`rank` int NOT NULL,
 	time_to_alert INT NOT NULL,     
 	email_notify SMALLINT NOT NULL, 
 	sms_notify SMALLINT NOT NULL,
@@ -40,7 +40,7 @@ CREATE TABLE workflow_appointment_reminder
 	email_cc VARCHAR ( 255 ) DEFAULT NULL,
 	phone_number VARCHAR ( 255 ) DEFAULT NULL,
 	id_state_after int NOT NULL,
-	PRIMARY KEY (id_task,id_form,rank)
+	PRIMARY KEY (id_task,id_form,`rank`)
 );
 
 
