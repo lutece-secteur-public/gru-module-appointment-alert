@@ -33,6 +33,9 @@
  */
 package fr.paris.lutece.plugins.genericalert.daemon;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import java.util.List;
 
 import jakarta.enterprise.inject.spi.CDI;
@@ -50,7 +53,6 @@ import fr.paris.lutece.plugins.workflowcore.service.resource.IResourceWorkflowSe
 import fr.paris.lutece.plugins.workflowcore.service.task.ITask;
 import fr.paris.lutece.plugins.workflowcore.service.workflow.IWorkflowService;
 import fr.paris.lutece.portal.service.daemon.Daemon;
-import fr.paris.lutece.portal.service.util.AppLogService;
 
 /**
  *
@@ -58,6 +60,7 @@ import fr.paris.lutece.portal.service.util.AppLogService;
  */
 public class AppointmentReminderDaemon extends Daemon
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
     private TaskNotifyReminder _taskReminder = CDI.current( ).select( TaskNotifyReminder.class ).get( );
     private IWorkflowService _workflowService = CDI.current( ).select( IWorkflowService.class ).get( );
     private IResourceWorkflowService _resourceWorkflowService = CDI.current( ).select( IResourceWorkflowService.class ).get( );
@@ -110,7 +113,7 @@ public class AppointmentReminderDaemon extends Daemon
                         catch( Exception e )
                         {
     
-                            AppLogService.error( "notify reminder appointment: {}", e.getMessage( ) , e );
+                            LOGGER.error( "The reminder of the appointment {} failed", resource.getIdResource( ), e );
                         }
     
                     }

@@ -50,6 +50,8 @@ import jakarta.inject.Named;
 import jakarta.servlet.http.HttpServletRequest;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import fr.paris.lutece.plugins.appointment.business.appointment.Appointment;
 import fr.paris.lutece.plugins.appointment.business.localization.Localization;
@@ -90,8 +92,8 @@ import fr.paris.lutece.plugins.workflowcore.service.workflow.IWorkflowService;
 import fr.paris.lutece.portal.service.i18n.I18nService;
 import fr.paris.lutece.portal.service.mail.MailService;
 import fr.paris.lutece.portal.service.util.AppException;
-import fr.paris.lutece.portal.service.util.AppLogService;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
+import fr.paris.lutece.portal.service.util.RepeatedErrorLog;
 import fr.paris.lutece.portal.web.l10n.LocaleService;
 
 /**
@@ -104,6 +106,7 @@ import fr.paris.lutece.portal.web.l10n.LocaleService;
 @Named( "genericalert.taskNotifyReminder" )
 public class TaskNotifyReminder extends SimpleTask
 {
+    private static final Logger LOGGER = LogManager.getLogger( );
 
     // mark
     private static final String MARK_FIRST_NAME = "${firstName}";
@@ -302,8 +305,8 @@ public class TaskNotifyReminder extends SimpleTask
                 }
                 catch( Exception e )
                 {
-                    AppLogService.info( "CATCH sending MAIL" );
-                    AppLogService.error( "AppointmentReminderDaemon - Error sending reminder alert MAIL to : {}", e.getMessage( ), e );
+                    // The message of the exception may hold the address of the user
+                    LOGGER.error( "The reminder of the appointment {} was not sent by e-mail: {}", appointment.getIdAppointment( ), RepeatedErrorLog.describe( e ) );
                 }
             }
             if ( reminder.isSmsNotify( ) && reminder.getNumberPhone( ) != null )
@@ -325,8 +328,8 @@ public class TaskNotifyReminder extends SimpleTask
                     }
                     catch( Exception e )
                     {
-                        AppLogService.info( "CATCH sending reminder alert SMS: " );
-                        AppLogService.error( "AppointmentReminderDaemon - Error sending reminder alert SMS to : {} {}", strRecipient, e.getMessage( ), e );
+                        // The message of the exception may hold the phone number of the user
+                        LOGGER.error( "The reminder of the appointment {} was not sent by SMS: {}", appointment.getIdAppointment( ), RepeatedErrorLog.describe( e ) );
                     }
                 }
             }
@@ -341,7 +344,6 @@ public class TaskNotifyReminder extends SimpleTask
                 }
                 catch( Exception e )
                 {
-                    AppLogService.info( "CATCH CHANGING STATE : " );
                     throw new AppException( e.getMessage( ), e );
 
                 }
@@ -483,7 +485,7 @@ public class TaskNotifyReminder extends SimpleTask
                 catch( ResourceWorkflowLockedException e )
                 {
                     // Another action is in progress on the appointment (user, agent or other instance): the reminder goes on
-                    AppLogService.info( "Reflexive actions skipped for the appointment {} after its reminder: {}", appointment.getIdAppointment( ), e.getMessage( ) );
+                    LOGGER.info( "Reflexive actions skipped for the appointment {} after its reminder: {}", appointment.getIdAppointment( ), e.getMessage( ) );
                 }
             }
         }
