@@ -91,7 +91,6 @@ import fr.paris.lutece.plugins.workflowcore.service.task.SimpleTask;
 import fr.paris.lutece.plugins.workflowcore.service.workflow.IWorkflowService;
 import fr.paris.lutece.portal.service.i18n.I18nService;
 import fr.paris.lutece.portal.service.mail.MailService;
-import fr.paris.lutece.portal.service.util.AppException;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
 import fr.paris.lutece.portal.service.util.RepeatedErrorLog;
 import fr.paris.lutece.portal.web.l10n.LocaleService;
@@ -198,6 +197,27 @@ public class TaskNotifyReminder extends SimpleTask
      */
     public void sendReminder( int nIdResource, String strResourceType, ITask task, int nIdAction, int nIdWorkflow )
     {
+        sendReminder( nIdResource, strResourceType, task, nIdAction, nIdWorkflow, new ReminderResult( ) );
+    }
+
+    /**
+     * Sends the reminders of an appointment that are due
+     *
+     * @param nIdResource
+     *            the id of the appointment
+     * @param strResourceType
+     *            the resource type
+     * @param task
+     *            the reminder task
+     * @param nIdAction
+     *            the id of the action
+     * @param nIdWorkflow
+     *            the id of the workflow
+     * @param result
+     *            the counts of the run, completed by this method
+     */
+    public void sendReminder( int nIdResource, String strResourceType, ITask task, int nIdAction, int nIdWorkflow, ReminderResult result )
+    {
         if ( task != null )
         {
             Action action = _actionService.findByPrimaryKey( nIdAction );
@@ -235,7 +255,7 @@ public class TaskNotifyReminder extends SimpleTask
 
                             for ( ReminderAppointment reminder : listReminders )
                             {
-                                sendReminder( appointment, reminder, timeStartDate, minutes, nIdWorkflow, config, strResourceType, nIdAction );
+                                sendReminder( appointment, reminder, timeStartDate, minutes, nIdWorkflow, config, strResourceType, nIdAction, result );
                             }
                         }
                     }
@@ -258,9 +278,11 @@ public class TaskNotifyReminder extends SimpleTask
      *            the appointment form
      * @param config
      *            the task config
+     * @param result
+     *            the counts of the run
      */
     private void sendReminder( AppointmentDTO appointment, ReminderAppointment reminder, Date startAppointment, long nDiffMin, int nIdWorkflow,
-            TaskNotifyReminderConfig config, String strResourceType, int nIdAction )
+            TaskNotifyReminderConfig config, String strResourceType, int nIdAction, ReminderResult result )
     {
         int nInterval = Integer.parseInt( AppPropertiesService.getProperty( MARK_DURATION_LIMIT ) );
 
@@ -302,12 +324,19 @@ public class TaskNotifyReminder extends SimpleTask
                     MailService.sendMailHtml( user.getEmail( ), strEmailCc, StringUtils.EMPTY, strSenderName, strSenderMail, reminder.getAlertSubject( ),
                             strEmailText );
                     bNotified = true;
+                    result.sentByEmail( );
                 }
                 catch( Exception e )
                 {
+                    result.failed( );
                     // The message of the exception may hold the address of the user
                     LOGGER.error( "The reminder of the appointment {} was not sent by e-mail: {}", appointment.getIdAppointment( ), RepeatedErrorLog.describe( e ) );
                 }
+            }
+            else if ( reminder.isEmailNotify( ) )
+            {
+                result.skipped( );
+                LOGGER.debug( "The reminder {} of the appointment {} is not sent by e-mail: the user has no address", reminder.getRank( ), appointment.getIdAppointment( ) );
             }
             if ( reminder.isSmsNotify( ) && reminder.getNumberPhone( ) != null )
             {
@@ -325,12 +354,19 @@ public class TaskNotifyReminder extends SimpleTask
 
                         MailService.sendMailHtml( strRecipient, strSenderName, strSenderSms, reminder.getAlertSubject( ), strSmsText );
                         bNotified = true;
+                        result.sentBySms( );
                     }
                     catch( Exception e )
                     {
+                        result.failed( );
                         // The message of the exception may hold the phone number of the user
                         LOGGER.error( "The reminder of the appointment {} was not sent by SMS: {}", appointment.getIdAppointment( ), RepeatedErrorLog.describe( e ) );
                     }
+                }
+                else
+                {
+                    result.skipped( );
+                    LOGGER.debug( "The reminder {} of the appointment {} is not sent by SMS: no valid phone number", reminder.getRank( ), appointment.getIdAppointment( ) );
                 }
             }
             if ( bNotified )
@@ -344,8 +380,9 @@ public class TaskNotifyReminder extends SimpleTask
                 }
                 catch( Exception e )
                 {
-                    throw new AppException( e.getMessage( ), e );
-
+                    LOGGER.error( "The reminder of the appointment {} was sent but not recorded: it is sent again at the next run while the appointment is in the period of the reminder",
+                            appointment.getIdAppointment( ), RepeatedErrorLog.withoutMessages( e ) );
+                    result.failed( );
                 }
             }
         }

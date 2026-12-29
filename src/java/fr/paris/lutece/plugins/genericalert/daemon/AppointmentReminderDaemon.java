@@ -33,6 +33,8 @@
  */
 package fr.paris.lutece.plugins.genericalert.daemon;
 
+import fr.paris.lutece.plugins.genericalert.service.ReminderResult;
+import fr.paris.lutece.portal.service.util.RepeatedErrorLog;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -73,6 +75,7 @@ public class AppointmentReminderDaemon extends Daemon
 
         workflowFilter.setIsEnabled( 1 );
 
+        ReminderResult result = new ReminderResult( );
         List<Workflow> listWorkflows = _workflowService.getListWorkflowsByFilter( workflowFilter );
 
         for ( Workflow workflow : listWorkflows )
@@ -107,18 +110,26 @@ public class AppointmentReminderDaemon extends Daemon
                     {
                         try
                         {
-                            _taskReminder.sendReminder( resource.getIdResource( ), resource.getResourceType( ), task, action.getId( ), workflow.getId( ) );
+                            _taskReminder.sendReminder( resource.getIdResource( ), resource.getResourceType( ), task, action.getId( ), workflow.getId( ), result );
     
                         }
                         catch( Exception e )
                         {
     
-                            LOGGER.error( "The reminder of the appointment {} failed", resource.getIdResource( ), e );
+                            countFailed( );
+                            LOGGER.error( "The reminder of the appointment {} failed", resource.getIdResource( ), RepeatedErrorLog.withoutMessages( e ) );
                         }
     
                     }
                 }
             }
+        }
+        countHandled( "reminder(s) sent by e-mail", result.getSentByEmail( ) );
+        countHandled( "reminder(s) sent by SMS", result.getSentBySms( ) );
+        countHandled( "reminder(s) not sent, no address or phone number", result.getSkipped( ) );
+        for ( int i = 0; i < result.getFailed( ); i++ )
+        {
+            countFailed( );
         }
     }
 
