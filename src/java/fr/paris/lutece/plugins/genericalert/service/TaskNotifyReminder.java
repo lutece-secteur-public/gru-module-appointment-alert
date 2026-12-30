@@ -45,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import jakarta.enterprise.context.Dependent;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import jakarta.servlet.http.HttpServletRequest;
@@ -62,6 +63,8 @@ import fr.paris.lutece.plugins.appointment.service.FormService;
 import fr.paris.lutece.plugins.appointment.service.LocalizationService;
 import fr.paris.lutece.plugins.appointment.service.UserService;
 import fr.paris.lutece.plugins.appointment.service.entrytype.EntryTypePhone;
+import fr.paris.lutece.plugins.appointment.service.event.AppointmentEvent;
+import fr.paris.lutece.plugins.appointment.service.event.AppointmentEvents;
 import fr.paris.lutece.plugins.appointment.web.AppointmentApp;
 import fr.paris.lutece.plugins.appointment.web.dto.AppointmentDTO;
 import fr.paris.lutece.plugins.genericalert.business.ReminderAppointment;
@@ -89,6 +92,8 @@ import fr.paris.lutece.plugins.workflowcore.service.task.ITask;
 import fr.paris.lutece.plugins.workflowcore.service.task.ITaskService;
 import fr.paris.lutece.plugins.workflowcore.service.task.SimpleTask;
 import fr.paris.lutece.plugins.workflowcore.service.workflow.IWorkflowService;
+import fr.paris.lutece.portal.service.event.EventAction;
+import fr.paris.lutece.portal.service.event.Type;
 import fr.paris.lutece.portal.service.i18n.I18nService;
 import fr.paris.lutece.portal.service.mail.MailService;
 import fr.paris.lutece.portal.service.util.AppPropertiesService;
@@ -152,6 +157,10 @@ public class TaskNotifyReminder extends SimpleTask
     @Inject
     private IWorkflowService _workflowService;
 
+    @Inject
+    @Type( EventAction.UPDATE )
+    private Event<AppointmentEvent> _appointmentUpdatedEvent;
+
     /**
      * Does nothing: the reminders are sent by the daemon, the task only records them in the workflow history.
      * 
@@ -201,7 +210,12 @@ public class TaskNotifyReminder extends SimpleTask
     }
 
     /**
-     * Sends the reminders of an appointment that are due
+     * Sends the reminders of an appointment that are due.
+     * <p>
+     * A reminder is recorded on the appointment before it is sent, so that neither a failure after the sending nor two runs at the same time send it twice;
+     * the record is removed when nothing could be sent. Limits: a stop of the server between the record and the sending loses this reminder, and "sent"
+     * means put in the mail queue of the core, not received by the user.
+     * </p>
      *
      * @param nIdResource
      *            the id of the appointment
@@ -265,6 +279,11 @@ public class TaskNotifyReminder extends SimpleTask
     }
 
     /**
+     * Sends a reminder of an appointment when it is due: everything is prepared, then the reminder is recorded, then it is sent, then the state of the
+     * appointment is changed. A text that cannot be built stops before the record.
+     * <p>
+     * The reminder stays recorded as soon as one message is sent: when only one of the e-mail and the SMS fails, it is not tried again.
+     * </p>
      * 
      * @param appointment
      *            the appointment
@@ -274,10 +293,14 @@ public class TaskNotifyReminder extends SimpleTask
      *            startAppointment date of start appointment
      * @param nDiffMin
      *            diffrence time in minutes
-     * @param form
-     *            the appointment form
+     * @param nIdWorkflow
+     *            the id of the workflow
      * @param config
      *            the task config
+     * @param strResourceType
+     *            the resource type
+     * @param nIdAction
+     *            the id of the action
      * @param result
      *            the counts of the run
      */
@@ -293,35 +316,47 @@ public class TaskNotifyReminder extends SimpleTask
         {
             return;
         }
-        // The DTO does not carry the stored columns of the appointment (notification, places, cancel and report actions):
-        // read and update the stored appointment
+        // The DTO does not carry the notification of the appointment: read the stored appointment
         Appointment storedAppointment = AppointmentService.findAppointmentById( appointment.getIdAppointment( ) );
-        if ( storedAppointment != null
-                && ( ( storedAppointment.getNotification( ) == 0 ) || ( storedAppointment.getNotification( ) != ( reminder.getRank( ) ) ) ) )
+        if ( storedAppointment == null || ( storedAppointment.getNotification( ) != 0 && storedAppointment.getNotification( ) == reminder.getRank( ) ) )
         {
-            boolean bNotified = false;
-            Locale locale = LocaleService.getDefault( );
-            String strSenderMail = MailService.getNoReplyEmail( );
-            String strSenderName = I18nService.getLocalizedString( PROPERTY_MAIL_SENDER_NAME, locale );
-            String strEmailCc = reminder.getEmailCc( );
+            return;
+        }
 
-            String strEmailText = reminder.getEmailAlertMessage( );
-            String strSmsText = reminder.getSmsAlertMessage( );
+        String strEmailText = reminder.getEmailAlertMessage( );
+        String strSmsText = reminder.getSmsAlertMessage( );
+        if ( StringUtils.isNotEmpty( strEmailText ) )
+        {
+            strEmailText = getMessageAppointment( strEmailText, appointment );
+        }
+        if ( StringUtils.isNotEmpty( strSmsText ) )
+        {
+            strSmsText = getMessageAppointment( strSmsText, appointment );
+        }
+        String strSenderMail = MailService.getNoReplyEmail( );
+        String strSenderName = I18nService.getLocalizedString( PROPERTY_MAIL_SENDER_NAME, LocaleService.getDefault( ) );
+        String strSenderSms = StringUtils.defaultIfBlank( AppPropertiesService.getProperty( PROPERTY_SENDER_SMS ), strSenderMail );
+        String strEmail = getEmailRecipient( appointment, reminder, result );
+        String strSmsRecipient = getSmsRecipient( appointment, reminder, result );
+        if ( strEmail == null && strSmsRecipient == null )
+        {
+            return;
+        }
 
-            if ( strEmailText != null && !strEmailText.isEmpty( ) )
-            {
-                strEmailText = getMessageAppointment( strEmailText, appointment );
-            }
-            if ( strSmsText != null && !strSmsText.isEmpty( ) )
-            {
-                strSmsText = getMessageAppointment( strSmsText, appointment );
-            }
-            User user = UserService.findUserById( appointment.getIdUser( ) );
-            if ( reminder.isEmailNotify( ) && !StringUtils.isEmpty( user.getEmail( ) ) )
+        int nPreviousRank = storedAppointment.getNotification( );
+        if ( !recordReminder( appointment.getIdAppointment( ), nPreviousRank, reminder.getRank( ), result ) )
+        {
+            return;
+        }
+
+        boolean bNotified = false;
+        try
+        {
+            if ( strEmail != null )
             {
                 try
                 {
-                    MailService.sendMailHtml( user.getEmail( ), strEmailCc, StringUtils.EMPTY, strSenderName, strSenderMail, reminder.getAlertSubject( ),
+                    MailService.sendMailHtml( strEmail, reminder.getEmailCc( ), StringUtils.EMPTY, strSenderName, strSenderMail, reminder.getAlertSubject( ),
                             strEmailText );
                     bNotified = true;
                     result.sentByEmail( );
@@ -333,59 +368,159 @@ public class TaskNotifyReminder extends SimpleTask
                     LOGGER.error( "The reminder of the appointment {} was not sent by e-mail: {}", appointment.getIdAppointment( ), RepeatedErrorLog.describe( e ) );
                 }
             }
-            else if ( reminder.isEmailNotify( ) )
+            if ( strSmsRecipient != null )
             {
-                result.skipped( );
-                LOGGER.debug( "The reminder {} of the appointment {} is not sent by e-mail: the user has no address", reminder.getRank( ), appointment.getIdAppointment( ) );
-            }
-            if ( reminder.isSmsNotify( ) && reminder.getNumberPhone( ) != null )
-            {
-                String strRecipient = getSmsFromAppointment( appointment, reminder );
-
-                if ( !strRecipient.isEmpty( ) && strRecipient.matches( MARK_REGEX_SMS ) )
-                {
-                    try
-                    {
-
-                        String strDefaultRecipientSms = StringUtils.defaultIfBlank( AppPropertiesService.getProperty( PROPERTY_PREFIX_SMS_SENDER ), DEFAULT_PREFIX_SENDER );
-                        String strSenderSms = StringUtils.defaultIfBlank( AppPropertiesService.getProperty( PROPERTY_SENDER_SMS ), strSenderMail );
-
-                        strRecipient += strDefaultRecipientSms;
-
-                        MailService.sendMailHtml( strRecipient, strSenderName, strSenderSms, reminder.getAlertSubject( ), strSmsText );
-                        bNotified = true;
-                        result.sentBySms( );
-                    }
-                    catch( Exception e )
-                    {
-                        result.failed( );
-                        // The message of the exception may hold the phone number of the user
-                        LOGGER.error( "The reminder of the appointment {} was not sent by SMS: {}", appointment.getIdAppointment( ), RepeatedErrorLog.describe( e ) );
-                    }
-                }
-                else
-                {
-                    result.skipped( );
-                    LOGGER.debug( "The reminder {} of the appointment {} is not sent by SMS: no valid phone number", reminder.getRank( ), appointment.getIdAppointment( ) );
-                }
-            }
-            if ( bNotified )
-            {
-                appointment.setNotification( reminder.getRank( ) );
-                storedAppointment.setNotification( reminder.getRank( ) );
                 try
                 {
-                    AppointmentService.updateAppointment( storedAppointment );
-                    doChangeState( config, reminder, nIdWorkflow, appointment );
+                    MailService.sendMailHtml( strSmsRecipient, strSenderName, strSenderSms, reminder.getAlertSubject( ), strSmsText );
+                    bNotified = true;
+                    result.sentBySms( );
                 }
                 catch( Exception e )
                 {
-                    LOGGER.error( "The reminder of the appointment {} was sent but not recorded: it is sent again at the next run while the appointment is in the period of the reminder",
-                            appointment.getIdAppointment( ), RepeatedErrorLog.withoutMessages( e ) );
                     result.failed( );
+                    // The message of the exception may hold the phone number of the user
+                    LOGGER.error( "The reminder of the appointment {} was not sent by SMS: {}", appointment.getIdAppointment( ), RepeatedErrorLog.describe( e ) );
                 }
             }
         }
+        finally
+        {
+            // Also when an error goes through: the reminder is tried again at the next run
+            if ( !bNotified )
+            {
+                removeReminderRecord( appointment.getIdAppointment( ), nPreviousRank, reminder.getRank( ) );
+            }
+        }
+
+        if ( bNotified )
+        {
+            try
+            {
+                doChangeState( config, reminder, nIdWorkflow, appointment );
+            }
+            catch( Exception e )
+            {
+                result.failed( );
+                LOGGER.error( "The reminder {} of the appointment {} was sent, but the state of the appointment was not changed: the reminder is not sent again",
+                        reminder.getRank( ), appointment.getIdAppointment( ), RepeatedErrorLog.withoutMessages( e ) );
+            }
+            // After the change of the state, which the index of the appointments holds; also when it failed, as a part of it may be written
+            AppointmentEvents.fireAfterCommit( _appointmentUpdatedEvent, new AppointmentEvent( appointment.getIdAppointment( ) ) );
+        }
+    }
+
+    /**
+     * Records a reminder on its appointment before it is sent
+     * 
+     * @param nIdAppointment
+     *            the id of the appointment
+     * @param nPreviousRank
+     *            the rank of the last reminder read on the appointment
+     * @param nRank
+     *            the rank of the reminder
+     * @param result
+     *            the counts of the run
+     * @return true if the reminder is recorded and is to be sent, false if another run recorded it, if the appointment was cancelled or on an error
+     */
+    private boolean recordReminder( int nIdAppointment, int nPreviousRank, int nRank, ReminderResult result )
+    {
+        try
+        {
+            if ( AppointmentService.updateNotification( nIdAppointment, nPreviousRank, nRank ) )
+            {
+                return true;
+            }
+            LOGGER.debug( "The reminder {} of the appointment {} is not sent: another run recorded a reminder, or the appointment is cancelled", nRank, nIdAppointment );
+        }
+        catch( Exception e )
+        {
+            result.failed( );
+            LOGGER.error( "The reminder {} of the appointment {} could not be recorded: it is not sent, new try at the next run while the appointment is in the period of the reminder",
+                    nRank, nIdAppointment, RepeatedErrorLog.withoutMessages( e ) );
+        }
+        return false;
+    }
+
+    /**
+     * Removes the record of a reminder that was not sent. The failure of the sending is already counted: an error is only logged.
+     * 
+     * @param nIdAppointment
+     *            the id of the appointment
+     * @param nPreviousRank
+     *            the rank to give back to the appointment
+     * @param nRank
+     *            the rank of the reminder
+     */
+    private void removeReminderRecord( int nIdAppointment, int nPreviousRank, int nRank )
+    {
+        try
+        {
+            if ( !AppointmentService.updateNotification( nIdAppointment, nRank, nPreviousRank ) )
+            {
+                LOGGER.debug( "The record of the reminder {} of the appointment {} is not removed: another run changed it, or the appointment is cancelled", nRank,
+                        nIdAppointment );
+            }
+        }
+        catch( Exception e )
+        {
+            LOGGER.error( "The reminder {} of the appointment {} was not sent and its record could not be removed: it will not be sent", nRank, nIdAppointment,
+                    RepeatedErrorLog.withoutMessages( e ) );
+        }
+    }
+
+    /**
+     * Get the address a reminder is sent to by e-mail
+     * 
+     * @param appointment
+     *            the appointment
+     * @param reminder
+     *            the reminder
+     * @param result
+     *            the counts of the run
+     * @return the address, or null if the reminder is not sent by e-mail
+     */
+    private String getEmailRecipient( AppointmentDTO appointment, ReminderAppointment reminder, ReminderResult result )
+    {
+        if ( !reminder.isEmailNotify( ) )
+        {
+            return null;
+        }
+        String strEmail = UserService.findUserById( appointment.getIdUser( ) ).getEmail( );
+        if ( StringUtils.isEmpty( strEmail ) )
+        {
+            result.skipped( );
+            LOGGER.debug( "The reminder {} of the appointment {} is not sent by e-mail: the user has no address", reminder.getRank( ), appointment.getIdAppointment( ) );
+            return null;
+        }
+        return strEmail;
+    }
+
+    /**
+     * Get the address a reminder is sent to by SMS
+     * 
+     * @param appointment
+     *            the appointment
+     * @param reminder
+     *            the reminder
+     * @param result
+     *            the counts of the run
+     * @return the phone number followed by the domain of the SMS service, or null if the reminder is not sent by SMS
+     */
+    private String getSmsRecipient( AppointmentDTO appointment, ReminderAppointment reminder, ReminderResult result )
+    {
+        if ( !reminder.isSmsNotify( ) || reminder.getNumberPhone( ) == null )
+        {
+            return null;
+        }
+        String strPhoneNumber = getSmsFromAppointment( appointment, reminder );
+        if ( !strPhoneNumber.matches( MARK_REGEX_SMS ) )
+        {
+            result.skipped( );
+            LOGGER.debug( "The reminder {} of the appointment {} is not sent by SMS: no valid phone number", reminder.getRank( ), appointment.getIdAppointment( ) );
+            return null;
+        }
+        return strPhoneNumber + StringUtils.defaultIfBlank( AppPropertiesService.getProperty( PROPERTY_PREFIX_SMS_SENDER ), DEFAULT_PREFIX_SENDER );
     }
 
     /**
