@@ -37,12 +37,12 @@ import java.sql.Timestamp;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.GregorianCalendar;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.event.Event;
@@ -134,6 +134,10 @@ public class TaskNotifyReminder extends SimpleTask
 
     public static final String FORMAT_TIME = "HH:mm";
 
+    /** The order of the reminders of an appointment: the furthest from the appointment first, then the rank */
+    private static final Comparator<ReminderAppointment> SENDING_ORDER = Comparator.comparingInt( ReminderAppointment::getTimeToAlert ).reversed( )
+            .thenComparingInt( ReminderAppointment::getRank );
+
     // service
     @Inject
     private IStateService _stateService;
@@ -216,6 +220,10 @@ public class TaskNotifyReminder extends SimpleTask
      * the record is removed when nothing could be sent. Limits: a stop of the server between the record and the sending loses this reminder, and "sent"
      * means put in the mail queue of the core, not received by the user.
      * </p>
+     * <p>
+     * The furthest reminder from the appointment goes first, then the smallest rank for the same number of days. Only the reminders that come after the last
+     * one recorded are sent, so each of them is sent once; all of them are when none is recorded, or when the one recorded is no longer configured.
+     * </p>
      *
      * @param nIdResource
      *            the id of the appointment
@@ -259,13 +267,7 @@ public class TaskNotifyReminder extends SimpleTask
                         if ( timeStartDate.getTime( ) > timestampDay.getTime( ) && stateAppointment != null && stateAppointment.getId( ) == stateBefore )
                         {
                             long minutes = Math.abs( TimeUnit.MILLISECONDS.toMinutes( timestampDay.getTime( ) - timeStartDate.getTime( ) ) );
-                            if ( config.getNbAlerts( ) > 0 )
-                            {
-                                // Only the reminders of the configured number: a row of a higher rank may remain from an older configuration
-                                int nNbAlerts = config.getNbAlerts( );
-                                listReminders = config.getListReminderAppointment( ).stream( ).filter( r -> r.getRank( ) <= nNbAlerts )
-                                        .collect( Collectors.toList( ) );
-                            }
+                            listReminders = getReminders( config );
 
                             for ( ReminderAppointment reminder : listReminders )
                             {
@@ -318,7 +320,7 @@ public class TaskNotifyReminder extends SimpleTask
         }
         // The DTO does not carry the notification of the appointment: read the stored appointment
         Appointment storedAppointment = AppointmentService.findAppointmentById( appointment.getIdAppointment( ) );
-        if ( storedAppointment == null || ( storedAppointment.getNotification( ) != 0 && storedAppointment.getNotification( ) == reminder.getRank( ) ) )
+        if ( storedAppointment == null || !isAfterLastReminder( reminder, storedAppointment.getNotification( ), config ) )
         {
             return;
         }
@@ -408,6 +410,38 @@ public class TaskNotifyReminder extends SimpleTask
             // After the change of the state, which the index of the appointments holds; also when it failed, as a part of it may be written
             AppointmentEvents.fireAfterCommit( _appointmentUpdatedEvent, new AppointmentEvent( appointment.getIdAppointment( ) ) );
         }
+    }
+
+    /**
+     * Gives the reminders of a form in the order in which they are sent
+     * 
+     * @param config
+     *            the task config
+     * @return the reminders, empty when there is none
+     */
+    private static List<ReminderAppointment> getReminders( TaskNotifyReminderConfig config )
+    {
+        // Only the reminders of the configured number: a row of a higher rank may remain from an older configuration
+        int nNbAlerts = config.getNbAlerts( );
+        return nNbAlerts <= 0 ? List.of( )
+                : config.getListReminderAppointment( ).stream( ).filter( r -> r.getRank( ) <= nNbAlerts ).sorted( SENDING_ORDER ).toList( );
+    }
+
+    /**
+     * Tells whether a reminder comes after the last one recorded on the appointment
+     * 
+     * @param reminder
+     *            the reminder
+     * @param nLastRank
+     *            the rank recorded on the appointment, 0 for none
+     * @param config
+     *            the task config
+     * @return true if the reminder comes after, if no reminder is recorded or if the one recorded is no longer configured
+     */
+    private static boolean isAfterLastReminder( ReminderAppointment reminder, int nLastRank, TaskNotifyReminderConfig config )
+    {
+        return getReminders( config ).stream( ).filter( last -> last.getRank( ) == nLastRank ).findFirst( )
+                .map( last -> SENDING_ORDER.compare( reminder, last ) > 0 ).orElse( true );
     }
 
     /**

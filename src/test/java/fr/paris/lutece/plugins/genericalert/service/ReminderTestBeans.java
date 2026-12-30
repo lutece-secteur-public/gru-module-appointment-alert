@@ -75,6 +75,7 @@ public final class ReminderTestBeans
         MailQueue.SENT.clear( );
         MailQueue._bFail = false;
         MailQueue._bFailSms = false;
+        MailQueue._bFailEmail = false;
         AppointmentStore._bFailWrite = false;
         AppointmentStore._bFailRemoval = false;
         AppointmentStore._afterStoredRead = null;
@@ -124,6 +125,7 @@ public final class ReminderTestBeans
         static final List<MailItem> SENT = new CopyOnWriteArrayList<>( );
         static volatile boolean _bFail;
         static volatile boolean _bFailSms;
+        static volatile boolean _bFailEmail;
 
         @Override
         public MailItem consume( )
@@ -134,7 +136,7 @@ public final class ReminderTestBeans
         @Override
         public void send( MailItem item )
         {
-            if ( _bFail || ( _bFailSms && item.getRecipientsTo( ).endsWith( SMS_DOMAIN ) ) )
+            if ( _bFail || ( item.getRecipientsTo( ).endsWith( SMS_DOMAIN ) ? _bFailSms : _bFailEmail ) )
             {
                 throw new IllegalStateException( "queue refused " + item.getRecipientsTo( ) );
             }

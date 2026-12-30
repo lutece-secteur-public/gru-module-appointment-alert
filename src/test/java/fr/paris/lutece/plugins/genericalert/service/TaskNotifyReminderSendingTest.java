@@ -315,6 +315,30 @@ public class TaskNotifyReminderSendingTest extends AbstractReminderTest
         assertNothingPersonal( );
     }
 
+    @Test
+    public void testEmailThatFailsBeforeTheSmsIsNotTriedAgain( )
+    {
+        answerPhoneNumber( "0612345678" );
+        ReminderAppointment reminder = newReminder( 1, _stateBooked );
+        reminder.setSmsNotify( true );
+        reminder.setNumberPhone( PHONE_TITLE );
+        reminder.setSmsAlertMessage( "SMS" );
+        configure( reminder );
+        ReminderTestBeans.MailQueue._bFailEmail = true;
+
+        ReminderResult result = run( );
+
+        assertEquals( 0, result.getSentByEmail( ) );
+        assertEquals( 1, result.getSentBySms( ) );
+        assertEquals( 1, result.getFailed( ) );
+        assertEquals( 1, stored( ).getNotification( ) );
+        assertNothingPersonal( );
+
+        ReminderTestBeans.MailQueue._bFailEmail = false;
+        assertEquals( 0, run( ).getSentByEmail( ) );
+        assertEquals( 1, ReminderTestBeans.MailQueue.SENT.size( ), "the SMS only" );
+    }
+
     private void answerPhoneNumber( String strPhoneNumber )
     {
         EntryType entryType = EntryTypeHome.getList( "appointment" ).stream( ).filter( type -> "appointment.entryTypePhone".equals( type.getBeanName( ) ) )
